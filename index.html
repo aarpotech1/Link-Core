@@ -160,7 +160,8 @@
 <body>
 <header>
   <div class="brand">◈ LINK <span>CORE</span></div>
-  <div class="sub">A data core of links. Search Open Library, keep the addresses for later.</div>
+  <div class="sub">A data core of links. Search any library — Open Library, Library of Congress, Internet Archive, or the whole web — and keep the addresses for later.</div>
+  <div class="sub">Installed: <a href="/apigen/">apigen — the API code generator (OpenAPI → typed SDKs)</a></div>
 </header>
 
 <nav class="tabs" id="tabs">
@@ -171,8 +172,16 @@
 
 <main>
   <section class="tab active" id="tab-search">
-    <div class="field">
-      <input id="q" type="text" placeholder="Search Open Library — title, author, subject…" autocomplete="off" enterkeyhint="search">
+    <label class="lbl" for="src">Search in</label>
+    <select id="src">
+      <option value="all">All libraries at once</option>
+      <option value="openlibrary">Open Library — books</option>
+      <option value="loc">Library of Congress — everything it holds</option>
+      <option value="archive">Internet Archive — texts, audio, video</option>
+      <option value="web">Web — the AI Search engine (the whole internet)</option>
+    </select>
+    <div class="field" style="margin-top:10px">
+      <input id="q" type="text" placeholder="Title, author, subject… or paste a link" autocomplete="off" enterkeyhint="search">
       <button class="btn primary" id="searchBtn">Search</button>
     </div>
     <div class="status" id="searchStatus"></div>
@@ -324,40 +333,143 @@
     el.classList.toggle('err', !!isErr);
   }
 
+  const SOURCES = {
+    openlibrary: {
+      label: 'Open Library',
+      search: async function (q) {
+        const url = 'https://openlibrary.org/search.json?q=' + encodeURIComponent(q) +
+          '&fields=' + encodeURIComponent(OL_FIELDS) + '&limit=20';
+        const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+        if (!res.ok) throw new Error('Open Library answered ' + res.status);
+        const data = await res.json();
+        const docs = Array.isArray(data.docs) ? data.docs : [];
+        return docs.map(function (d) {
+          const key = typeof d.key === 'string' && d.key ? d.key : '';
+          if (!key) return null;
+          return {
+            url: 'https://openlibrary.org' + key,
+            title: d.title || 'Untitled',
+            author: Array.isArray(d.author_name) ? d.author_name.slice(0, 3).join(', ') : '',
+            year: d.first_publish_year || '',
+            cover: d.cover_i ? 'https://covers.openlibrary.org/b/id/' + d.cover_i + '-M.jpg' : '',
+            source: 'openlibrary'
+          };
+        }).filter(Boolean);
+      }
+    },
+    loc: {
+      label: 'Library of Congress',
+      search: async function (q) {
+        const url = 'https://www.loc.gov/search/?q=' + encodeURIComponent(q) + '&fo=json&c=20';
+        const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+        if (!res.ok) throw new Error('The Library of Congress answered ' + res.status);
+        const data = await res.json();
+        const docs = Array.isArray(data.results) ? data.results : [];
+        return docs.map(function (d) {
+          const u = safeHttpUrl(d.id || d.url || '');
+          if (!u || u.indexOf('loc.gov') === -1) return null;
+          let cover = '';
+          if (Array.isArray(d.image_url) && d.image_url.length) {
+            cover = String(d.image_url[d.image_url.length - 1]);
+            if (!/^https?:/i.test(cover)) cover = 'https:' + cover;
+          }
+          const author = Array.isArray(d.creator) ? d.creator.slice(0, 3).join(', ')
+            : (typeof d.creator === 'string' ? d.creator : '');
+          return {
+            url: u,
+            title: d.title || 'Untitled',
+            author: author,
+            year: d.date || '',
+            cover: cover,
+            source: 'loc'
+          };
+        }).filter(Boolean);
+      }
+    },
+    archive: {
+      label: 'Internet Archive',
+      search: async function (q) {
+        const url = 'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(q) +
+          '&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&rows=20&page=1&output=json';
+        const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+        if (!res.ok) throw new Error('The Internet Archive answered ' + res.status);
+        const data = await res.json();
+        const docs = data && data.response && Array.isArray(data.response.docs) ? data.response.docs : [];
+        return docs.map(function (d) {
+          if (!d.identifier) return null;
+          return {
+            url: 'https://archive.org/details/' + d.identifier,
+            title: d.title || d.identifier,
+            author: Array.isArray(d.creator) ? d.creator.slice(0, 3).join(', ')
+              : (typeof d.creator === 'string' ? d.creator : ''),
+            year: d.year || '',
+            cover: 'https://archive.org/services/img/' + d.identifier,
+            source: 'archive'
+          };
+        }).filter(Boolean);
+      }
+    }
+  };
+
+  function sourceLabel(s) {
+    if (s === 'web') return 'Web — AI Search';
+    return SOURCES[s] ? SOURCES[s].label : 'Link';
+  }
+
   async function doSearch() {
     const q = qInput.value.trim();
     if (!q) { setStatus(searchStatus, 'Type something to search for.'); qInput.focus(); return; }
 
+    const choice = $('src').value;
+    const target = choice === 'all' ? 'all libraries' : (choice === 'web' ? 'the web (AI Search)' : SOURCES[choice].label);
+
     searchBtn.disabled = true;
-    setStatus(searchStatus, 'Searching Open Library…');
+    setStatus(searchStatus, 'Searching ' + target + '…');
     resultsEl.textContent = '';
     results = [];
 
     try {
-      const url = 'https://openlibrary.org/search.json?q=' + encodeURIComponent(q) +
-        '&fields=' + encodeURIComponent(OL_FIELDS) + '&limit=30';
-      const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
-      if (!res.ok) throw new Error('Open Library answered ' + res.status);
-      const data = await res.json();
-      const docs = Array.isArray(data.docs) ? data.docs : [];
+      let found = [];
+      const failed = [];
+      if (choice === 'web') {
+        // DuckDuckGo can't be fetched from the browser, so the server does it.
+        const res = await fetch('/search?q=' + encodeURIComponent(q) + '&source=web');
+        if (!res.ok) throw new Error('Search server answered ' + res.status);
+        const data = await res.json();
+        found = (Array.isArray(data.results) ? data.results : []).map(function (r) {
+          return { url: r.url, title: r.title || shortUrl(r.url), author: '', year: '', cover: '', snippet: r.snippet || '', source: 'web' };
+        });
+      } else {
+        const wanted = choice === 'all' ? Object.keys(SOURCES) : [choice];
+        const settled = await Promise.allSettled(wanted.map(function (k) { return SOURCES[k].search(q); }));
+        settled.forEach(function (s, i) {
+          if (s.status === 'fulfilled') found = found.concat(s.value);
+          else failed.push(SOURCES[wanted[i]].label);
+        });
+      }
 
-      results = docs.map(function (d) {
-        const key = typeof d.key === 'string' && d.key ? d.key : '';
-        if (!key) return null;
-        return {
-          url: 'https://openlibrary.org' + key,
-          title: d.title || 'Untitled',
-          author: Array.isArray(d.author_name) ? d.author_name.slice(0, 3).join(', ') : '',
-          year: d.first_publish_year || '',
-          cover: d.cover_i ? 'https://covers.openlibrary.org/b/id/' + d.cover_i + '-M.jpg' : '',
-          source: 'openlibrary'
-        };
-      }).filter(Boolean);
+      const seen = new Set();
+      found = found.filter(function (r) {
+        if (seen.has(r.url)) return false;
+        seen.add(r.url);
+        return true;
+      });
+
+      // A pasted link is kept directly — no library lookup needed.
+      const direct = safeHttpUrl(q);
+      if (direct) found.unshift({ url: direct, title: shortUrl(direct), author: '', year: '', cover: '', source: 'direct' });
+
+      results = found;
 
       if (!results.length) {
-        setStatus(searchStatus, 'No Open Library entries for “' + q + '”. Try another spelling or a broader term.');
+        setStatus(searchStatus, 'No entries for “' + q + '”' +
+          (failed.length ? ' — ' + failed.join(' and ') + ' could not be reached' : '') +
+          '. Try another spelling, a broader term, or another library above.');
       } else {
-        setStatus(searchStatus, results.length + ' result' + (results.length === 1 ? '' : 's') + ' — tap Save to keep the address.');
+        const kinds = new Set(results.map(function (r) { return r.source; }));
+        setStatus(searchStatus, results.length + ' result' + (results.length === 1 ? '' : 's') +
+          (kinds.size > 1 ? ' from ' + Array.from(kinds).map(sourceLabel).join(', ') : '') +
+          ' — tap Save to keep the address.');
       }
       renderResults();
     } catch (err) {
@@ -384,7 +496,7 @@
         coverNode(r.cover),
         h('div', { class: 'body' },
           h('div', { class: 'title', text: r.title }),
-          h('div', { class: 'meta', text: [r.author, r.year].filter(Boolean).join(' · ') || 'Open Library entry' }),
+          h('div', { class: 'meta', text: r.snippet || [r.author, r.year].filter(Boolean).join(' · ') || sourceLabel(r.source) }),
           h('div', { class: 'linktext', text: shortUrl(r.url) }),
           h('div', { class: 'actions' },
             h('button', {
@@ -414,8 +526,8 @@
       year: r.year || '',
       cover: r.cover || '',
       tags: [],
-      note: '',
-      source: 'openlibrary',
+      note: r.snippet || '',
+      source: r.source,
       addedAt: new Date().toISOString()
     });
     save();
@@ -470,7 +582,7 @@
 
     if (!links.length) {
       listEl.append(h('div', { class: 'empty-state' },
-        'The core is empty. Search Open Library and tap Save, or add a link by hand.'));
+        'The core is empty. Search a library and tap Save, or add a link by hand.'));
       return;
     }
     if (!shown.length) {
@@ -483,7 +595,7 @@
         coverNode(l.cover),
         h('div', { class: 'body' },
           h('div', { class: 'title', text: l.title || shortUrl(l.url) }),
-          h('div', { class: 'meta', text: [l.author, l.year].filter(Boolean).join(' · ') || (l.source === 'openlibrary' ? 'Open Library' : 'Link') }),
+          h('div', { class: 'meta', text: [l.author, l.year].filter(Boolean).join(' · ') || sourceLabel(l.source) }),
           h('div', { class: 'linktext', text: shortUrl(l.url) }),
           l.note ? h('div', { class: 'note', text: l.note }) : null,
           (l.tags && l.tags.length) ? h('div', { class: 'tags' }, l.tags.map(function (t) { return h('span', { class: 'tag', text: t }); })) : null,
@@ -611,7 +723,7 @@
             cover: typeof item.cover === 'string' ? item.cover : '',
             tags: Array.isArray(item.tags) ? item.tags.map(String).slice(0, 12) : [],
             note: typeof item.note === 'string' ? item.note : '',
-            source: item.source === 'openlibrary' ? 'openlibrary' : 'manual',
+            source: SOURCES[item.source] ? item.source : 'manual',
             addedAt: typeof item.addedAt === 'string' ? item.addedAt : new Date().toISOString()
           });
           added++;
