@@ -507,29 +507,9 @@ const server = http.createServer(async function (req, res) {
   try {
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
-    // Diagnostic — runs one raw query and returns the true error and stack
-    if (req.method === 'GET' && urlPath === '/dbtest') {
-      const out = { build: 5 };
-      try {
-        const d = getDb();
-        if (!d) { out.db = 'not configured'; }
-        else {
-          const rows = await d`SELECT 1 AS ok`;
-          out.db = 'ok';
-          out.rows = rows;
-        }
-      } catch (err) {
-        out.db = 'error';
-        out.message = err && err.message;
-        out.stack = err && err.stack ? String(err.stack).slice(0, 700) : '';
-      }
-      sendJson(res, 200, out);
-      return;
-    }
-
     // Build marker — tells which server.js revision is deployed
     if (req.method === 'GET' && urlPath === '/version') {
-      sendJson(res, 200, { service: 'link-core', dbQueries: 'tagged-template', build: 4 });
+      sendJson(res, 200, { service: 'link-core', dbQueries: 'tagged-template', build: 6 });
       return;
     }
 
